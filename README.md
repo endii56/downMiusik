@@ -50,7 +50,7 @@ flowchart LR
     F --> G[Descarga local]
 ```
 
-Todo el procesamiento ocurre en tu ordenador. El servidor escucha únicamente en `127.0.0.1`.
+En local, todo el procesamiento ocurre en tu ordenador y el servidor escucha únicamente en `127.0.0.1`. También incluye una configuración endurecida para desplegar una instancia pública en Railway.
 
 ## 📋 Requisitos
 
@@ -138,18 +138,23 @@ YouTube distribuye normalmente audio comprimido en AAC u Opus. Convertirlo a MP3
 ## 🛡️ Privacidad y protecciones
 
 - El servidor solo acepta URLs de dominios oficiales de YouTube.
-- Escucha exclusivamente en `127.0.0.1`; no queda expuesto a la red local ni a Internet.
-- No usa cookies del navegador.
+- En local escucha exclusivamente en `127.0.0.1`; en Railway usa el host y puerto proporcionados por la plataforma.
+- Usa una cookie anónima, firmada, `HttpOnly`, `SameSite=Strict` y `Secure` en producción; no contiene datos personales.
 - No inicia sesión en Google.
 - No almacena credenciales.
 - Procesa una sola descarga simultánea.
-- Mantiene un máximo de cinco trabajos pendientes.
+- Impide que una misma combinación de cookie e IP tenga más de una descarga activa o en cola.
+- Limita peticiones generales, análisis, subidas y creación de trabajos tanto por cookie+IP como por IP.
+- Cada usuario solo puede consultar, cancelar o recoger sus propios trabajos y portadas.
+- Rechaza peticiones de escritura desde otros orígenes y añade cabeceras de seguridad y CSP.
+- Cierra temporalmente la creación de trabajos tras varios fallos consecutivos.
+- Mantiene una cola máxima configurable y elimina pronto los archivos temporales en producción.
 - Serializa también las inspecciones.
 - Deja al menos cinco segundos entre procesos de YouTube.
 - Introduce pequeñas pausas entre peticiones durante la extracción.
 - No realiza reintentos automáticos.
-- Limita cada descarga individual a 750 MB.
-- Elimina los trabajos temporales después de seis horas.
+- Limita cada descarga individual a 750 MB localmente y 350 MB en producción por defecto.
+- Limita los vídeos a 180 minutos localmente y 20 minutos en producción por defecto.
 
 Estas medidas reducen las ráfagas de tráfico, pero ningún descargador externo puede garantizar que YouTube no aplique límites o muestre una verificación a la IP pública.
 
@@ -254,18 +259,38 @@ Usa una versión reciente de Chrome o Edge y abre la aplicación desde `http://1
 
 Detén temporalmente las descargas y espera antes de volver a intentarlo. La aplicación no usa tu cuenta ni cookies y evita peticiones concurrentes, pero YouTube puede aplicar controles a cualquier IP.
 
-## ☁️ ¿Se puede desplegar en un servidor?
+## ☁️ Despliegue en Railway
 
-Sí, pero el proyecto está configurado deliberadamente como aplicación local. Para desplegarlo habría que añadir, como mínimo:
+El repositorio incluye `railway.json`: Railway instala Node, descarga `yt-dlp`, compila la interfaz, escucha en `0.0.0.0:$PORT` y comprueba `/api/health` automáticamente.
 
-- Autenticación obligatoria.
-- Escucha en `0.0.0.0` y en el puerto proporcionado por el proveedor.
-- Una imagen Docker con Node, FFmpeg y `yt-dlp`.
-- Límites estrictos de CPU, tamaño, duración y concurrencia.
-- Limpieza tras entregar cada archivo.
-- Almacenamiento temporal o persistente según el proveedor.
+1. Crea un proyecto en Railway desde este repositorio de GitHub.
+2. Abre **Variables** en el servicio.
+3. Añade `SESSION_SECRET` con una cadena aleatoria de al menos 32 caracteres.
+4. Añade `ENABLE_PLAYLISTS=false` para mantener las descargas masivas desactivadas.
+5. Despliega y genera un dominio público desde **Networking**.
 
-Además, las IP de centros de datos pueden recibir más limitaciones por parte de YouTube y el tráfico de salida puede generar costes. Para uso personal ocasional, la ejecución local suele ser la opción más sencilla y privada.
+Puedes generar el secreto en PowerShell con:
+
+```powershell
+[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+```
+
+Para activar o desactivar playlists en producción, cambia `ENABLE_PLAYLISTS` a `true` o `false` en **Variables** y aplica el nuevo despliegue. En desarrollo local están habilitadas por defecto.
+
+Variables opcionales:
+
+| Variable | Producción por defecto | Descripción |
+| --- | ---: | --- |
+| `ENABLE_PLAYLISTS` | `false` | Activa la inspección y descarga completa de listas. |
+| `MAX_VIDEO_DURATION_MINUTES` | `20` | Duración máxima de una descarga individual. |
+| `MAX_FILE_SIZE` | `350M` | Límite que se entrega a `yt-dlp`. |
+| `MAX_QUEUE_SIZE` | `3` | Número máximo de trabajos esperando. |
+| `JOB_TTL_MINUTES` | `15` | Tiempo de conservación de trabajos terminados. |
+
+Los límites de llamadas y la cola viven en memoria, algo apropiado para una única réplica Hobby. Si en el futuro escalas a varias réplicas, deberán compartirse mediante Redis u otro almacén central. Los archivos también son temporales: un reinicio o redespliegue los elimina.
+
+> [!WARNING]
+> Este endurecimiento evita abusos básicos, pero no sustituye a una autenticación real. Si quieres que solo tú puedas acceder, protege el dominio con un proxy de autenticación o añade login antes de publicarlo. Las IP de centros de datos también pueden recibir más controles de YouTube y el tráfico de salida puede consumir la cuota del plan.
 
 ## ⚖️ Uso responsable
 

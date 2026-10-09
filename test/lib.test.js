@@ -64,6 +64,11 @@ test('genera una descarga individual limitada y sin playlist', () => {
   assert.equal(args[args.indexOf('--ffmpeg-location') + 1], 'ffmpeg-bin'); assert.equal(args.at(-1), 'https://youtu.be/abc');
 });
 
+test('permite configurar el límite de tamaño de descarga', () => {
+  const args = buildSingleDownloadArgs({ url: 'https://youtu.be/abcdefghijk', output: 'x', ffmpegPath: 'ffmpeg', maxFileSize: '350M' });
+  assert.equal(args[args.indexOf('--max-filesize') + 1], '350M');
+});
+
 test('genera una playlist acotada, secuencial y con metadatos', () => {
   const args = buildPlaylistDownloadArgs({ url: 'https://youtube.com/playlist?list=x', output: 'track.%(ext)s', ffmpegPath: 'ffmpeg-bin', quality: '320' });
   assert.ok(args.includes('--yes-playlist')); assert.equal(args[args.indexOf('--playlist-end') + 1], '200');

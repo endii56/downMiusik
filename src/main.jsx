@@ -15,9 +15,13 @@ function App() {
   const [job, setJob] = useState(null); const [toolsReady, setToolsReady] = useState(true); const [mode, setMode] = useState('single');
   const [delivery, setDelivery] = useState('zip'); const [deliveryModal, setDeliveryModal] = useState(false);
   const [directory, setDirectory] = useState(null); const [playlistInfo, setPlaylistInfo] = useState(null); const [savingFiles, setSavingFiles] = useState(false);
+  const [serverConfig, setServerConfig] = useState({ playlistsEnabled: false, hosted: false });
   const coverObjectUrl = useRef(null); const savedJob = useRef(null); const saveAbort = useRef(null); const drag = useRef(null);
 
-  useEffect(() => { fetch('/api/health').then(r => r.json()).then(x => setToolsReady(x.toolsReady)).catch(() => {}); }, []);
+  useEffect(() => {
+    Promise.all([fetch('/api/health').then(r => r.json()), fetch('/api/config').then(r => r.json())])
+      .then(([health, config]) => { setToolsReady(health.toolsReady); setServerConfig(config); }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (!job?.id || ['done', 'error', 'cancelled'].includes(job.status)) return;
     const timer = setInterval(async () => { const response = await fetch(`/api/jobs/${job.id}`); setJob(await response.json()); }, 900);
@@ -129,12 +133,12 @@ function App() {
 
   return <div className="app-shell">
     <div className="background"><Balatro spinSpeed={5} mouseInteraction={false} pixelFilter={2000} color1="#090909" color2="#8d0713" color3="#240207" spinRotation={-2.5} contrast={4.2} lighting={0.18} isRotate /></div>
-    <header className="topbar"><a className="brand" href="/" aria-label="Inicio"><span><Music2 size={19}/></span>down<span>Miusik</span></a><div className="local-pill"><i/> Solo local · Privado</div></header>
+    <header className="topbar"><a className="brand" href="/" aria-label="Inicio"><span><Music2 size={19}/></span>down<span>Miusik</span></a><div className="local-pill"><i/> {serverConfig.hosted ? 'Servidor protegido' : 'Solo local · Privado'}</div></header>
     <main>{!song ? <section className="hero"><div className="eyebrow"><Sparkles size={14}/> TU MÚSICA, A TU MANERA</div><h1>Del enlace a tus<br/><em>auriculares.</em></h1><p className="lead">Convierte vídeos de YouTube en MP3 de alta calidad, con portada y metadatos a tu gusto. Sin cuentas. Sin ruido.</p>
       <form className="url-box" onSubmit={inspect}><Link2 size={20}/><input value={url} onChange={e => setUrl(e.target.value)} placeholder="Pega aquí un enlace de YouTube…" required/><button disabled={loading || !toolsReady}>{loading ? <LoaderCircle className="spin" size={19}/> : <WandSparkles size={18}/>} Analizar</button></form>
       {!toolsReady && <div className="notice">Faltan las herramientas locales. Ejecuta <code>npm run setup</code>.</div>}{error && <div className="error">{error}</div>}<div className="promise-row"><span><Check/> Audio de máxima calidad</span><span><Check/> Portada integrada</span><span><Check/> Metadatos editables</span></div></section>
     : <section className="workspace"><button className="back" onClick={reset}><ArrowLeft size={17}/> Otro enlace</button><div className="section-heading"><div><span>{mode === 'playlist' ? 'MODO PLAYLIST' : 'TODO LISTO PARA EDITAR'}</span><h1>{mode === 'playlist' ? delivery === 'zip' ? 'Toda la lista. Un ZIP.' : 'Toda la lista. Una carpeta.' : 'Dale el toque final.'}</h1></div><p>{mode === 'playlist' ? playlistSubtitle : 'Revisa los datos antes de crear tu archivo.'}</p></div>
-      {song.playlist && !job && <div className="playlist-banner"><ListMusic/><div><b>Este enlace pertenece a una playlist</b><small>{playlistInfo ? `${playlistInfo.title} · ${playlistInfo.count} canciones` : 'Puedes descargar solo esta canción o la lista completa.'}</small></div><button className={mode === 'playlist' ? 'active' : ''} onClick={mode === 'playlist' ? () => setMode('single') : openPlaylistOptions}>{mode === 'playlist' ? 'Solo esta canción' : 'Descargar playlist'}</button></div>}
+      {serverConfig.playlistsEnabled && song.playlist && !job && <div className="playlist-banner"><ListMusic/><div><b>Este enlace pertenece a una playlist</b><small>{playlistInfo ? `${playlistInfo.title} · ${playlistInfo.count} canciones` : 'Puedes descargar solo esta canción o la lista completa.'}</small></div><button className={mode === 'playlist' ? 'active' : ''} onClick={mode === 'playlist' ? () => setMode('single') : openPlaylistOptions}>{mode === 'playlist' ? 'Solo esta canción' : 'Descargar playlist'}</button></div>}
       <div className={`editor-grid ${mode === 'playlist' ? 'playlist-mode' : ''}`}>
         {mode === 'single' ? <aside className="cover-card"><div className={`cover-wrap ${form.coverUploadId ? 'movable' : ''}`} onPointerDown={startCoverDrag} onPointerMove={moveCover} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}><img draggable="false" style={{objectPosition:`${form.coverX}% ${form.coverY}%`}} src={form.cover || song.thumbnail} alt="Portada"/><div className="vinyl"/>{form.coverUploadId && <span className="move-hint">Arrastra para encuadrar</span>}</div><div className="source-meta"><strong>{song.uploader}</strong><span>{formatDuration(song.duration)} · YouTube</span></div>
           {form.coverUploadId && <div className="cover-actions"><button onClick={() => setForm(current => ({...current,coverX:50,coverY:50}))}><RotateCcw/> Centrar</button><button className="danger" onClick={removeCover}><Trash2/> Quitar</button></div>}
@@ -145,7 +149,7 @@ function App() {
           {mode === 'playlist' && <div className="playlist-explainer">{delivery === 'zip' ? <Archive/> : <ListMusic/>}<h2>{delivery === 'zip' ? 'Un paquete, toda la música' : 'Una descarga ordenada'}</h2><p>{delivery === 'zip' ? 'Prepararemos un ZIP con todos los MP3 numerados. Funciona también en Brave, Firefox y Safari.' : 'Guardaremos cada MP3 directamente en la carpeta elegida, con su posición en la playlist.'}</p></div>}
           <div className="quality"><label>CALIDAD DEL MP3</label><div className="quality-options">{[['v0','VBR máxima','Recomendado'],['320','320 kbps','Compatible'],['192','192 kbps','Ligero']].map(([id,name,note]) => <button key={id} className={quality===id?'active':''} onClick={()=>setQuality(id)}><b>{name}</b><small>{note}</small></button>)}</div></div>
           {error && <div className="error">{error}</div>}{job ? <Job job={job} playlist={mode === 'playlist'} delivery={delivery} saving={savingFiles} onCancel={cancelJob}/> : <button className="download-button" disabled={!canDownload || loading} onClick={download}><Download size={19}/>{mode === 'playlist' ? delivery === 'zip' ? 'Preparar ZIP' : directory ? `Descargar en ${directory.name}` : 'Elige una carpeta primero' : 'Crear mi MP3'}</button>}
-        </div></div></section>}</main><footer>downMiusik <span>·</span> Todo el procesamiento ocurre en tu ordenador</footer>
+        </div></div></section>}</main><footer>downMiusik <span>·</span> {serverConfig.hosted ? 'Procesamiento protegido en el servidor' : 'Todo el procesamiento ocurre en tu ordenador'}</footer>
     {deliveryModal && <DeliveryModal onClose={() => setDeliveryModal(false)} onChoose={choosePlaylistDelivery}/>}</div>;
 }
 

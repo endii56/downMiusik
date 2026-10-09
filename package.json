@@ -7,13 +7,16 @@
     "dev": "concurrently -k \"vite\" \"node --watch server/index.js\"",
     "build": "vite build",
     "start": "node server/index.js",
-    "setup": "node scripts/setup-tools.mjs && npm run build",
+    "prepare-tools": "node scripts/setup-tools.mjs",
+    "setup": "npm run prepare-tools && npm run build",
     "test": "node --test"
   },
   "dependencies": {
     "archiver": "^7.0.1",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
     "ffmpeg-static": "^5.2.0",
+    "helmet": "^8.1.0",
     "lucide-react": "^0.468.0",
     "multer": "^2.0.2",
     "ogl": "^1.0.11",

@@ -55,8 +55,8 @@ export function mapVideoInfo(info, fallbackUrl) {
 
 const politeArgs = ['--sleep-requests', '1', '--sleep-interval', '1', '--max-sleep-interval', '2'];
 
-export function buildSingleDownloadArgs({ url, output, ffmpegPath }) {
-  return ['-f', 'bestaudio/best', '--no-playlist', '--windows-filenames', '--max-filesize', '750M', '--ffmpeg-location', ffmpegPath,
+export function buildSingleDownloadArgs({ url, output, ffmpegPath, maxFileSize = '750M' }) {
+  return ['-f', 'bestaudio/best', '--no-playlist', '--windows-filenames', '--max-filesize', maxFileSize, '--ffmpeg-location', ffmpegPath,
     ...politeArgs, '--write-thumbnail', '--convert-thumbnails', 'jpg', '-o', output, url];
 }
 

@@ -1,6 +1,8 @@
 import express from 'express';
 import multer from 'multer';
 import archiver from 'archiver';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
 import { spawn } from 'node:child_process';
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
@@ -10,6 +12,10 @@ import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { fileURLToPath } from 'node:url';
 import { buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText } from './lib.js';
+import { buildConfig } from './config.js';
+import { clientKey, sameOriginMutation, sessionMiddleware } from './security.js';
+
+const config = buildConfig();
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Nunca procesa medios dentro del repositorio: OneDrive, antivirus e indexadores
@@ -25,16 +31,58 @@ await Promise.all([mkdir(jobsDir, { recursive: true }), mkdir(coversDir, { recur
 
 const app = express();
 const jobs = new Map();
+const inspections = new Map();
+const coverOwners = new Map();
 const queue = [];
 let working = false;
+let activeJob = null;
 let youtubeChain = Promise.resolve();
 let lastYoutubeStart = 0;
+let recentFailures = [];
+let breakerUntil = 0;
+if (config.railway) app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(helmet({
+  contentSecurityPolicy: { directives: {
+    defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+    fontSrc: ["'self'", 'https://fonts.gstatic.com'], imgSrc: ["'self'", 'data:', 'blob:', 'https://i.ytimg.com', 'https://img.youtube.com', 'https://lh3.googleusercontent.com'],
+    connectSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'self'"], frameAncestors: ["'none'"]
+  }}, crossOriginResourcePolicy: { policy: 'same-origin' }
+}));
 app.use(express.json({ limit: '64kb' }));
+app.use('/api', sessionMiddleware({ secret: config.sessionSecret, secure: config.production }));
+app.use('/api', sameOriginMutation);
+
+const limitHandler = (_req, res, _next, options) => res.status(options.statusCode).json({ error: 'Demasiadas peticiones. Espera un poco antes de volver a intentarlo.' });
+const limiter = (windowMs, limit, ipOnly = false) => rateLimit({
+  windowMs, limit, standardHeaders: 'draft-8', legacyHeaders: false, handler: limitHandler,
+  keyGenerator: req => clientKey(req, config.sessionSecret, ipOnly)
+});
+const apiLimiter = limiter(15 * 60_000, 600);
+const apiIpLimiter = limiter(15 * 60_000, 1200, true);
+const inspectLimiter = limiter(10 * 60_000, 10);
+const inspectIpLimiter = limiter(10 * 60_000, 30, true);
+const jobLimiter = limiter(60 * 60_000, 3);
+const jobIpLimiter = limiter(60 * 60_000, 10, true);
+const uploadLimiter = limiter(60 * 60_000, 10);
+const uploadIpLimiter = limiter(60 * 60_000, 30, true);
+const statusLimiter = limiter(60_000, 90);
+const statusIpLimiter = limiter(60_000, 300, true);
+app.use('/api', apiLimiter, apiIpLimiter);
 const uploadCover = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
   fileFilter(_req, file, done) { done(null, ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)); }
 });
+
+function ownsJob(req, job) { return job?.ownerKey === clientKey(req, config.sessionSecret); }
+function inspectionKey(ownerKey, url) { return `${ownerKey}:${normalizeYouTubeUrl(url)}`; }
+function breakerOpen() { return Date.now() < breakerUntil; }
+function registerFailure() {
+  const cutoff = Date.now() - 10 * 60_000;
+  recentFailures = recentFailures.filter(time => time > cutoff); recentFailures.push(Date.now());
+  if (recentFailures.length >= 3) breakerUntil = Date.now() + 5 * 60_000;
+}
 
 function abortError() { const error = new Error('Operación cancelada.'); error.name = 'AbortError'; return error; }
 
@@ -81,37 +129,47 @@ function runYtDlp(args, options) {
 app.get('/api/health', async (_req, res) => {
   let toolsReady = true;
   try { await Promise.all([stat(ytdlp), stat(ffmpegPath)]); } catch { toolsReady = false; }
-  res.json({ ok: true, toolsReady, queue: queue.length, busy: working });
+  res.json({ ok: true, toolsReady, queue: queue.length, busy: working, breakerOpen: breakerOpen() });
 });
 
-app.post('/api/inspect', async (req, res) => {
+app.get('/api/config', (_req, res) => res.json({ playlistsEnabled: config.playlistsEnabled, hosted: config.production, maxDurationMinutes: config.maxDurationSeconds / 60 }));
+
+app.post('/api/inspect', inspectLimiter, inspectIpLimiter, async (req, res) => {
   try {
     const url = normalizeYouTubeUrl(req.body.url);
     await stat(ytdlp).catch(() => { throw new Error('Falta yt-dlp. Ejecuta npm run setup.'); });
     const { stdout } = await runYtDlp(['--dump-single-json', '--skip-download', '--no-playlist', '--no-warnings', url]);
-    res.json(mapVideoInfo(JSON.parse(stdout), url));
+    const mapped = mapVideoInfo(JSON.parse(stdout), url);
+    if (mapped.duration > config.maxDurationSeconds) throw new Error(`El vídeo supera el límite de ${config.maxDurationSeconds / 60} minutos.`);
+    const ownerKey = clientKey(req, config.sessionSecret);
+    inspections.set(inspectionKey(ownerKey, mapped.url), { expiresAt: Date.now() + 30 * 60_000, duration: mapped.duration });
+    res.json({ ...mapped, playlist: config.playlistsEnabled ? mapped.playlist : null });
   } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
 });
 
-app.post('/api/covers', uploadCover.single('cover'), async (req, res) => {
+app.post('/api/covers', uploadLimiter, uploadIpLimiter, uploadCover.single('cover'), async (req, res) => {
   try {
     if (!req.file) throw new Error('Selecciona una imagen JPG, PNG o WebP de hasta 10 MB.');
     const id = crypto.randomUUID();
     const extension = coverExtension(req.file.mimetype);
     await writeFile(path.join(coversDir, `${id}${extension}`), req.file.buffer);
+    coverOwners.set(id, { ownerKey: clientKey(req, config.sessionSecret), createdAt: Date.now() });
     res.status(201).json({ id });
   } catch (error) { res.status(400).json({ error: safeText(error.message, 300) }); }
 });
 
 app.delete('/api/covers/:id', async (req, res) => {
   const id = safeText(req.params.id, 80);
+  if (coverOwners.get(id)?.ownerKey !== clientKey(req, config.sessionSecret)) return res.status(404).end();
   const uploaded = (await readdir(coversDir)).find(name => name.startsWith(`${id}.`));
   if (uploaded) await rm(path.join(coversDir, uploaded), { force: true });
+  coverOwners.delete(id);
   res.status(204).end();
 });
 
-app.post('/api/playlists/inspect', async (req, res) => {
+app.post('/api/playlists/inspect', inspectLimiter, inspectIpLimiter, async (req, res) => {
   try {
+    if (!config.playlistsEnabled) return res.status(403).json({ error: 'Las playlists no están habilitadas en este servidor.' });
     const url = normalizeYouTubeUrl(req.body.url);
     if (!getPlaylistContext(url)) throw new Error('El enlace no contiene una playlist.');
     const { stdout } = await runYtDlp(['--flat-playlist', '--dump-single-json', '--yes-playlist', '--playlist-end', '200', '--no-warnings', url]);
@@ -120,16 +178,28 @@ app.post('/api/playlists/inspect', async (req, res) => {
   } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
 });
 
-app.post('/api/jobs', (req, res) => {
+app.post('/api/jobs', jobLimiter, jobIpLimiter, (req, res) => {
   try {
     const input = req.body;
     const url = normalizeYouTubeUrl(input.url);
-    if (queue.length >= 5) throw new Error('La cola está llena. Espera a que termine alguna descarga.');
+    const ownerKey = clientKey(req, config.sessionSecret);
+    if (breakerOpen()) return res.status(503).json({ error: 'El servicio está recuperándose de varios fallos. Inténtalo dentro de unos minutos.' });
+    if (input.mode === 'playlist' && !config.playlistsEnabled) return res.status(403).json({ error: 'Las playlists no están habilitadas en este servidor.' });
+    if (input.mode === 'playlist' && !getPlaylistContext(url)) return res.status(400).json({ error: 'El enlace no contiene una playlist válida.' });
+    if (queue.length >= config.maxQueueSize) return res.status(503).json({ error: 'La cola está llena. Inténtalo de nuevo más tarde.' });
+    if ([...jobs.values()].some(job => job.ownerKey === ownerKey && ['queued', 'working'].includes(job.status))) {
+      return res.status(409).json({ error: 'Ya tienes una descarga activa o en cola.' });
+    }
+    if (input.mode !== 'playlist') {
+      const inspected = inspections.get(inspectionKey(ownerKey, url));
+      if (!inspected || inspected.expiresAt < Date.now()) return res.status(428).json({ error: 'Analiza de nuevo el enlace antes de descargarlo.' });
+      if (inspected.duration > config.maxDurationSeconds) return res.status(413).json({ error: 'El vídeo supera el límite de duración.' });
+    }
     const id = crypto.randomUUID();
     const controller = new AbortController();
     const job = {
       id, status: 'queued', phase: 'En cola', progress: 0, createdAt: Date.now(), url,
-      controller, playlistTitle: safeText(input.playlistTitle || 'Playlist'),
+      controller, ownerKey, playlistTitle: safeText(input.playlistTitle || 'Playlist'),
       mode: input.mode === 'playlist' ? 'playlist' : 'single',
       metadata: {
         title: safeText(input.title), artist: safeText(input.artist), album: safeText(input.album),
@@ -144,9 +214,9 @@ app.post('/api/jobs', (req, res) => {
   } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
 });
 
-app.post('/api/jobs/:id/cancel', async (req, res) => {
+app.post('/api/jobs/:id/cancel', statusLimiter, statusIpLimiter, async (req, res) => {
   const job = jobs.get(req.params.id);
-  if (!job) return res.status(404).json({ error: 'Trabajo no encontrado.' });
+  if (!ownsJob(req, job)) return res.status(404).json({ error: 'Trabajo no encontrado.' });
   if (['done', 'error', 'cancelled'].includes(job.status)) return res.json({ status: job.status });
   const queuedIndex = queue.indexOf(job);
   if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
@@ -155,15 +225,15 @@ app.post('/api/jobs/:id/cancel', async (req, res) => {
   res.json({ status: 'cancelled' });
 });
 
-app.get('/api/jobs/:id', (req, res) => {
+app.get('/api/jobs/:id', statusLimiter, statusIpLimiter, (req, res) => {
   const job = jobs.get(req.params.id);
-  if (!job) return res.status(404).json({ error: 'Trabajo no encontrado.' });
+  if (!ownsJob(req, job)) return res.status(404).json({ error: 'Trabajo no encontrado.' });
   res.json({ id: job.id, status: job.status, phase: job.phase, progress: job.progress, error: job.error, files: job.files });
 });
 
 app.get('/api/jobs/:id/archive', (req, res) => {
   const job = jobs.get(req.params.id);
-  if (!job || job.status !== 'done' || job.mode !== 'playlist' || !job.files?.length) return res.status(404).json({ error: 'ZIP no disponible.' });
+  if (!ownsJob(req, job) || job.status !== 'done' || job.mode !== 'playlist' || !job.files?.length) return res.status(404).json({ error: 'ZIP no disponible.' });
   res.attachment(`${safeFilename(job.playlistTitle)}.zip`);
   const archive = archiver('zip', { zlib: { level: 0 } });
   archive.on('error', error => { if (!res.headersSent) res.status(500).json({ error: safeText(error.message) }); else res.destroy(error); });
@@ -175,13 +245,13 @@ app.get('/api/jobs/:id/archive', (req, res) => {
 app.get('/api/jobs/:id/files/:index', async (req, res) => {
   const job = jobs.get(req.params.id);
   const entry = job?.files?.[Number(req.params.index)];
-  if (!job || job.status !== 'done' || !entry || !isInside(path.join(jobsDir, job.id), entry.path)) return res.status(404).json({ error: 'Archivo no disponible.' });
+  if (!ownsJob(req, job) || job.status !== 'done' || !entry || !isInside(path.join(jobsDir, job.id), entry.path)) return res.status(404).json({ error: 'Archivo no disponible.' });
   res.download(entry.path, entry.name);
 });
 
 app.get('/api/jobs/:id/file', async (req, res) => {
   const job = jobs.get(req.params.id);
-  if (!job || job.status !== 'done' || !job.file || !isInside(jobsDir, job.file)) return res.status(404).json({ error: 'Archivo no disponible.' });
+  if (!ownsJob(req, job) || job.status !== 'done' || !job.file || !isInside(jobsDir, job.file)) return res.status(404).json({ error: 'Archivo no disponible.' });
   res.download(job.file, path.basename(job.file));
 });
 
@@ -189,12 +259,13 @@ async function processQueue() {
   if (working || queue.length === 0) return;
   working = true;
   const job = queue.shift();
+  activeJob = job;
   try { await processJob(job); } catch (error) {
     if (error.name === 'AbortError' || job.controller.signal.aborted) {
       job.status = 'cancelled'; job.phase = 'Descarga cancelada'; job.error = undefined;
       await rm(path.join(jobsDir, job.id), { recursive: true, force: true }).catch(() => {});
-    } else { job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(error.message, 500); }
-  } finally { working = false; processQueue(); }
+    } else { registerFailure(); job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(error.message, 500); }
+  } finally { activeJob = null; working = false; processQueue(); }
 }
 
 async function processJob(job) {
@@ -202,7 +273,7 @@ async function processJob(job) {
   job.status = 'working'; job.phase = 'Descargando el mejor audio'; job.progress = 2;
   const dir = path.join(jobsDir, job.id); await mkdir(dir, { recursive: true });
   const output = path.join(dir, 'source.%(ext)s');
-  await runYtDlp(buildSingleDownloadArgs({ url: job.url, output, ffmpegPath }), {
+  await runYtDlp(buildSingleDownloadArgs({ url: job.url, output, ffmpegPath, maxFileSize: config.maxFileSize }), {
     signal: job.controller.signal,
     onData(text) { const progress = parseDownloadProgress(text); if (progress !== null) job.progress = progress; }
   });
@@ -212,13 +283,17 @@ async function processJob(job) {
   if (!audioName) throw new Error('No se encontró el audio descargado.');
   let customUpload = false;
   if (job.metadata.coverUploadId) {
-    const uploaded = (await readdir(coversDir)).find(name => name.startsWith(`${job.metadata.coverUploadId}.`));
+    const coverOwner = coverOwners.get(job.metadata.coverUploadId);
+    const uploaded = coverOwner?.ownerKey === job.ownerKey
+      ? (await readdir(coversDir)).find(name => name.startsWith(`${job.metadata.coverUploadId}.`))
+      : undefined;
     if (uploaded) {
       const customCover = path.join(dir, `custom${path.extname(uploaded)}`);
       await import('node:fs/promises').then(fs => fs.copyFile(path.join(coversDir, uploaded), customCover));
       coverName = path.basename(customCover);
       customUpload = true;
       await rm(path.join(coversDir, uploaded), { force: true });
+      coverOwners.delete(job.metadata.coverUploadId);
     }
   }
   if (customUpload && coverName) {
@@ -273,14 +348,30 @@ async function processPlaylistJob(job) {
 }
 
 setInterval(async () => {
-  const cutoff = Date.now() - 6 * 60 * 60 * 1000;
+  const cutoff = Date.now() - config.jobTtlMs;
   for (const [id, job] of jobs) if (job.createdAt < cutoff && job.status !== 'working') {
     jobs.delete(id); await rm(path.join(jobsDir, id), { recursive: true, force: true });
   }
+  for (const [key, inspection] of inspections) if (inspection.expiresAt < Date.now()) inspections.delete(key);
+  for (const [id, cover] of coverOwners) if (cover.createdAt < cutoff) {
+    const uploaded = (await readdir(coversDir)).find(name => name.startsWith(`${id}.`));
+    if (uploaded) await rm(path.join(coversDir, uploaded), { force: true });
+    coverOwners.delete(id);
+  }
 }, 30 * 60 * 1000).unref();
 
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta de API no encontrada.' }));
+app.use((error, _req, res, _next) => {
+  const status = error instanceof multer.MulterError ? 400 : 500;
+  res.status(status).json({ error: status === 400 ? 'La imagen no es válida o supera el límite permitido.' : 'Error interno del servidor.' });
+});
 app.use(express.static(path.join(root, 'dist')));
 app.use((_req, res) => res.sendFile(path.join(root, 'dist', 'index.html')));
-const port = Number(process.env.PORT) || 4174;
-const host = process.env.HOST || '127.0.0.1';
-app.listen(port, host, () => console.log(`downMiusik listo en http://${host}:${port}`));
+const server = app.listen(config.port, config.host, () => console.log(`downMiusik listo en http://${config.host}:${config.port}`));
+function shutdown() {
+  activeJob?.controller.abort();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
