@@ -36,7 +36,7 @@ export function normalizeQuality(value) {
 }
 
 export function coverExtension(mime) {
-  return { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[mime] || null;
+  return { 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[String(mime || '').toLowerCase()] || null;
 }
 
 export function mapVideoInfo(info, fallbackUrl) {

@@ -45,7 +45,7 @@ test('normaliza calidades y tipos de portada admitidos', () => {
   assert.equal(normalizeQuality('v0'), 'v0'); assert.equal(normalizeQuality('320'), '320');
   assert.equal(normalizeQuality('192'), '192'); assert.equal(normalizeQuality('999'), 'v0');
   assert.equal(coverExtension('image/jpeg'), '.jpg'); assert.equal(coverExtension('image/png'), '.png');
-  assert.equal(coverExtension('image/webp'), '.webp'); assert.equal(coverExtension('image/svg+xml'), null);
+  assert.equal(coverExtension('image/webp'), '.webp'); assert.equal(coverExtension('image/jpg'), '.jpg'); assert.equal(coverExtension('image/svg+xml'), null);
 });
 
 test('prioriza metadatos musicales y conserva la playlist del enlace original', () => {

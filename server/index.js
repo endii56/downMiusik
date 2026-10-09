@@ -72,7 +72,12 @@ app.use('/api', apiLimiter, apiIpLimiter);
 const uploadCover = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
-  fileFilter(_req, file, done) { done(null, ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)); }
+  fileFilter(_req, file, done) {
+    if (coverExtension(file.mimetype)) return done(null, true);
+    const error = new Error('Formato de portada no permitido. Usa JPG, PNG o WebP; otros formatos pueden verse en la previsualización del navegador, pero FFmpeg no puede incrustarlos de forma segura.');
+    error.code = 'COVER_TYPE_UNSUPPORTED';
+    done(error);
+  }
 });
 
 function ownsJob(req, job) { return job?.ownerKey === clientKey(req, config.sessionSecret); }
@@ -362,8 +367,9 @@ setInterval(async () => {
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta de API no encontrada.' }));
 app.use((error, _req, res, _next) => {
+  if (error?.code === 'COVER_TYPE_UNSUPPORTED') return res.status(415).json({ error: error.message });
   const status = error instanceof multer.MulterError ? 400 : 500;
-  res.status(status).json({ error: status === 400 ? 'La imagen no es válida o supera el límite permitido.' : 'Error interno del servidor.' });
+  res.status(status).json({ error: status === 400 ? 'La imagen no es válida o supera el límite permitido (10 MB).' : 'Error interno del servidor.' });
 });
 app.use(express.static(path.join(root, 'dist')));
 app.use((_req, res) => res.sendFile(path.join(root, 'dist', 'index.html')));

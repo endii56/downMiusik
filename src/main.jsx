@@ -46,12 +46,29 @@ function App() {
 
   async function chooseCover(event) {
     const file = event.target.files?.[0]; if (!file) return; setError('');
-    if (form.coverUploadId) await fetch(`/api/covers/${form.coverUploadId}`, { method: 'DELETE' }).catch(() => {});
-    if (coverObjectUrl.current) URL.revokeObjectURL(coverObjectUrl.current);
-    coverObjectUrl.current = URL.createObjectURL(file); setForm(current => ({ ...current, cover: coverObjectUrl.current, coverX: 50, coverY: 50 }));
+    const extension = file.name.toLowerCase().split('.').pop();
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const allowedExtensions = ['jpg', 'jpeg', 'png', 'webp'];
+    const type = file.type.toLowerCase();
+    if (file.size > 10 * 1024 * 1024) {
+      setError('La portada ocupa demasiado. El límite es de 10 MB para evitar saturar el servidor y el proceso de conversión.');
+      event.target.value = '';
+      return;
+    }
+    if (!allowedExtensions.includes(extension) || (type && type !== 'application/octet-stream' && !allowedTypes.includes(type))) {
+      setError('Esta imagen no se puede usar como portada. Elige un archivo JPG, PNG o WebP de hasta 10 MB. El navegador puede previsualizar otros formatos, pero no todos se pueden convertir e incrustar en un MP3 de forma fiable.');
+      event.target.value = '';
+      return;
+    }
     const body = new FormData(); body.append('cover', file); setLoading(true);
-    try { const response = await fetch('/api/covers', { method: 'POST', body }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setForm(current => ({ ...current, coverUploadId: data.id })); }
-    catch (e) { setError(e.message); } finally { setLoading(false); event.target.value = ''; }
+    const previousId = form.coverUploadId;
+    try {
+      const response = await fetch('/api/covers', { method: 'POST', body }); const data = await response.json(); if (!response.ok) throw new Error(data.error);
+      if (previousId) await fetch(`/api/covers/${previousId}`, { method: 'DELETE' }).catch(() => {});
+      if (coverObjectUrl.current) URL.revokeObjectURL(coverObjectUrl.current);
+      coverObjectUrl.current = URL.createObjectURL(file);
+      setForm(current => ({ ...current, cover: coverObjectUrl.current, coverUploadId: data.id, coverX: 50, coverY: 50 }));
+    } catch (e) { setError(e.message || 'No se pudo subir la portada.'); } finally { setLoading(false); event.target.value = ''; }
   }
 
   async function removeCover() {
