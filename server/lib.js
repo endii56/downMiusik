@@ -67,6 +67,20 @@ export function buildPlaylistDownloadArgs({ url, output, ffmpegPath, quality }) 
     '--write-thumbnail', '--convert-thumbnails', 'jpg', '--embed-thumbnail', '--embed-metadata', '-o', output, url];
 }
 
+export function planCleanPlaylistNames(names) {
+  const used = new Set();
+  return [...names].sort((a, b) => a.localeCompare(b)).map(source => {
+    const extension = path.extname(source);
+    const originalStem = path.basename(source, extension);
+    const stem = originalStem.replace(/ \[[A-Za-z0-9_-]{6,20}\]$/, '') || 'canción';
+    let name = `${stem}${extension}`;
+    let copy = 2;
+    while (used.has(name.toLocaleLowerCase())) name = `${stem} (${copy++})${extension}`;
+    used.add(name.toLocaleLowerCase());
+    return { source, name };
+  });
+}
+
 export function parseDownloadProgress(text) {
   const match = String(text).match(/\[download\]\s+([\d.]+)%/);
   return match ? Math.min(82, 2 + Number(match[1]) * 0.8) : null;
@@ -76,4 +90,15 @@ export function parsePlaylistProgress(text) {
   const match = String(text).match(/Downloading item (\d+) of (\d+)/i);
   if (!match || Number(match[2]) <= 0) return null;
   return { current: Number(match[1]), total: Number(match[2]), progress: Math.max(2, Math.round(Number(match[1]) / Number(match[2]) * 96)) };
+}
+
+export function clampPosition(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(100, Math.max(0, number)) : 50;
+}
+
+export function buildCoverCropFilter(x = 50, y = 50) {
+  const px = clampPosition(x) / 100;
+  const py = clampPosition(y) / 100;
+  return `crop=min(iw\\,ih):min(iw\\,ih):(iw-min(iw\\,ih))*${px}:(ih-min(iw\\,ih))*${py},scale=1200:1200`;
 }

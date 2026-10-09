@@ -1,14 +1,15 @@
 import express from 'express';
 import multer from 'multer';
+import archiver from 'archiver';
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { fileURLToPath } from 'node:url';
-import { buildPlaylistDownloadArgs, buildSingleDownloadArgs, coverExtension, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, safeFilename, safeText } from './lib.js';
+import { buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText } from './lib.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Nunca procesa medios dentro del repositorio: OneDrive, antivirus e indexadores
@@ -35,14 +36,31 @@ const uploadCover = multer({
   fileFilter(_req, file, done) { done(null, ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)); }
 });
 
-function run(bin, args, { onData } = {}) {
+function abortError() { const error = new Error('Operación cancelada.'); error.name = 'AbortError'; return error; }
+
+function stopProcess(child) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, shell: false });
+  else child.kill('SIGTERM');
+}
+
+function run(bin, args, { onData, signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
     const child = spawn(bin, args, { windowsHide: true, shell: false });
     let stdout = '', stderr = '';
+    let cancelled = false;
+    const abort = () => { cancelled = true; stopProcess(child); };
+    signal?.addEventListener('abort', abort, { once: true });
     child.stdout.on('data', chunk => { const text = chunk.toString(); stdout += text; onData?.(text); });
     child.stderr.on('data', chunk => { const text = chunk.toString(); stderr += text; onData?.(text); });
     child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr.split('\n').filter(Boolean).at(-1) || `Proceso terminado con código ${code}`)));
+    child.on('close', code => {
+      signal?.removeEventListener('abort', abort);
+      if (cancelled || signal?.aborted) reject(abortError());
+      else if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(stderr.split('\n').filter(Boolean).at(-1) || `Proceso terminado con código ${code}`));
+    });
   });
 }
 
@@ -50,6 +68,7 @@ function run(bin, args, { onData } = {}) {
 // Así, varios clics o pestañas no generan ráfagas de peticiones desde la IP local.
 function runYtDlp(args, options) {
   const task = youtubeChain.then(async () => {
+    if (options?.signal?.aborted) throw abortError();
     const waitMs = Math.max(0, 5_000 - (Date.now() - lastYoutubeStart));
     if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
     lastYoutubeStart = Date.now();
@@ -84,6 +103,13 @@ app.post('/api/covers', uploadCover.single('cover'), async (req, res) => {
   } catch (error) { res.status(400).json({ error: safeText(error.message, 300) }); }
 });
 
+app.delete('/api/covers/:id', async (req, res) => {
+  const id = safeText(req.params.id, 80);
+  const uploaded = (await readdir(coversDir)).find(name => name.startsWith(`${id}.`));
+  if (uploaded) await rm(path.join(coversDir, uploaded), { force: true });
+  res.status(204).end();
+});
+
 app.post('/api/playlists/inspect', async (req, res) => {
   try {
     const url = normalizeYouTubeUrl(req.body.url);
@@ -100,13 +126,16 @@ app.post('/api/jobs', (req, res) => {
     const url = normalizeYouTubeUrl(input.url);
     if (queue.length >= 5) throw new Error('La cola está llena. Espera a que termine alguna descarga.');
     const id = crypto.randomUUID();
+    const controller = new AbortController();
     const job = {
       id, status: 'queued', phase: 'En cola', progress: 0, createdAt: Date.now(), url,
+      controller, playlistTitle: safeText(input.playlistTitle || 'Playlist'),
       mode: input.mode === 'playlist' ? 'playlist' : 'single',
       metadata: {
         title: safeText(input.title), artist: safeText(input.artist), album: safeText(input.album),
         albumArtist: safeText(input.albumArtist), year: safeText(input.year, 4), genre: safeText(input.genre),
-        track: safeText(input.track, 8), cover: String(input.cover || ''), coverUploadId: safeText(input.coverUploadId, 80)
+        track: safeText(input.track, 8), cover: String(input.cover || ''), coverUploadId: safeText(input.coverUploadId, 80),
+        coverX: clampPosition(input.coverX), coverY: clampPosition(input.coverY)
       },
       quality: normalizeQuality(input.quality)
     };
@@ -115,10 +144,32 @@ app.post('/api/jobs', (req, res) => {
   } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
 });
 
+app.post('/api/jobs/:id/cancel', async (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Trabajo no encontrado.' });
+  if (['done', 'error', 'cancelled'].includes(job.status)) return res.json({ status: job.status });
+  const queuedIndex = queue.indexOf(job);
+  if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
+  job.status = 'cancelled'; job.phase = 'Descarga cancelada'; job.controller.abort();
+  await rm(path.join(jobsDir, job.id), { recursive: true, force: true }).catch(() => {});
+  res.json({ status: 'cancelled' });
+});
+
 app.get('/api/jobs/:id', (req, res) => {
   const job = jobs.get(req.params.id);
   if (!job) return res.status(404).json({ error: 'Trabajo no encontrado.' });
   res.json({ id: job.id, status: job.status, phase: job.phase, progress: job.progress, error: job.error, files: job.files });
+});
+
+app.get('/api/jobs/:id/archive', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job || job.status !== 'done' || job.mode !== 'playlist' || !job.files?.length) return res.status(404).json({ error: 'ZIP no disponible.' });
+  res.attachment(`${safeFilename(job.playlistTitle)}.zip`);
+  const archive = archiver('zip', { zlib: { level: 0 } });
+  archive.on('error', error => { if (!res.headersSent) res.status(500).json({ error: safeText(error.message) }); else res.destroy(error); });
+  archive.pipe(res);
+  for (const entry of job.files) if (isInside(path.join(jobsDir, job.id), entry.path)) archive.file(entry.path, { name: entry.name });
+  archive.finalize();
 });
 
 app.get('/api/jobs/:id/files/:index', async (req, res) => {
@@ -139,7 +190,10 @@ async function processQueue() {
   working = true;
   const job = queue.shift();
   try { await processJob(job); } catch (error) {
-    job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(error.message, 500);
+    if (error.name === 'AbortError' || job.controller.signal.aborted) {
+      job.status = 'cancelled'; job.phase = 'Descarga cancelada'; job.error = undefined;
+      await rm(path.join(jobsDir, job.id), { recursive: true, force: true }).catch(() => {});
+    } else { job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(error.message, 500); }
   } finally { working = false; processQueue(); }
 }
 
@@ -149,20 +203,28 @@ async function processJob(job) {
   const dir = path.join(jobsDir, job.id); await mkdir(dir, { recursive: true });
   const output = path.join(dir, 'source.%(ext)s');
   await runYtDlp(buildSingleDownloadArgs({ url: job.url, output, ffmpegPath }), {
+    signal: job.controller.signal,
     onData(text) { const progress = parseDownloadProgress(text); if (progress !== null) job.progress = progress; }
   });
   const files = await readdir(dir);
   const audioName = files.find(name => !/\.(jpe?g|png|webp|part|ytdl)$/i.test(name));
   let coverName = files.find(name => /\.(jpe?g|png|webp)$/i.test(name));
   if (!audioName) throw new Error('No se encontró el audio descargado.');
+  let customUpload = false;
   if (job.metadata.coverUploadId) {
     const uploaded = (await readdir(coversDir)).find(name => name.startsWith(`${job.metadata.coverUploadId}.`));
     if (uploaded) {
       const customCover = path.join(dir, `custom${path.extname(uploaded)}`);
       await import('node:fs/promises').then(fs => fs.copyFile(path.join(coversDir, uploaded), customCover));
       coverName = path.basename(customCover);
+      customUpload = true;
       await rm(path.join(coversDir, uploaded), { force: true });
     }
+  }
+  if (customUpload && coverName) {
+    const croppedCover = path.join(dir, 'cover-square.jpg');
+    await run(ffmpegPath, ['-y', '-i', path.join(dir, coverName), '-vf', buildCoverCropFilter(job.metadata.coverX, job.metadata.coverY), '-frames:v', '1', '-q:v', '2', croppedCover], { signal: job.controller.signal });
+    coverName = path.basename(croppedCover);
   }
   if (job.metadata.cover) {
     try {
@@ -190,7 +252,7 @@ async function processJob(job) {
   const tags = { title: job.metadata.title, artist: job.metadata.artist, album: job.metadata.album, album_artist: job.metadata.albumArtist, date: job.metadata.year, genre: job.metadata.genre, track: job.metadata.track };
   for (const [key, value] of Object.entries(tags)) if (value) args.push('-metadata', `${key}=${value}`);
   args.push('-id3v2_version', '3', finalPath);
-  await run(ffmpegPath, args);
+  await run(ffmpegPath, args, { signal: job.controller.signal });
   job.file = finalPath; job.status = 'done'; job.phase = 'Tu MP3 está listo'; job.progress = 100;
   for (const name of await readdir(dir)) if (name !== finalName) await rm(path.join(dir, name), { force: true });
 }
@@ -198,14 +260,16 @@ async function processJob(job) {
 async function processPlaylistJob(job) {
   job.status = 'working'; job.phase = 'Preparando la playlist'; job.progress = 1;
   const dir = path.join(jobsDir, job.id); await mkdir(dir, { recursive: true });
-  await runYtDlp(buildPlaylistDownloadArgs({ url: job.url, output: path.join(dir, '%(playlist_index)03d - %(title).160B.%(ext)s'), ffmpegPath, quality: job.quality }), { onData(text) {
+  await runYtDlp(buildPlaylistDownloadArgs({ url: job.url, output: path.join(dir, '%(title).160B [%(id)s].%(ext)s'), ffmpegPath, quality: job.quality }), { signal: job.controller.signal, onData(text) {
     const item = parsePlaylistProgress(text);
     if (item) { job.phase = `Procesando canción ${item.current} de ${item.total}`; job.progress = item.progress; }
   }});
-  const names = (await readdir(dir)).filter(name => name.toLowerCase().endsWith('.mp3')).sort();
-  if (!names.length) throw new Error('No se generó ningún MP3 de la playlist.');
-  job.files = names.map(name => ({ name, path: path.join(dir, name) }));
-  job.status = 'done'; job.phase = `${names.length} canciones listas`; job.progress = 100;
+  const generated = (await readdir(dir)).filter(name => name.toLowerCase().endsWith('.mp3'));
+  if (!generated.length) throw new Error('No se generó ningún MP3 de la playlist.');
+  const cleanPlan = planCleanPlaylistNames(generated);
+  for (const entry of cleanPlan) if (entry.source !== entry.name) await rename(path.join(dir, entry.source), path.join(dir, entry.name));
+  job.files = cleanPlan.map(entry => ({ name: entry.name, path: path.join(dir, entry.name) }));
+  job.status = 'done'; job.phase = `${cleanPlan.length} canciones listas`; job.progress = 100;
 }
 
 setInterval(async () => {
@@ -217,4 +281,6 @@ setInterval(async () => {
 
 app.use(express.static(path.join(root, 'dist')));
 app.use((_req, res) => res.sendFile(path.join(root, 'dist', 'index.html')));
-app.listen(4174, '127.0.0.1', () => console.log('downMiusik listo en http://127.0.0.1:4174'));
+const port = Number(process.env.PORT) || 4174;
+const host = process.env.HOST || '127.0.0.1';
+app.listen(port, host, () => console.log(`downMiusik listo en http://${host}:${port}`));

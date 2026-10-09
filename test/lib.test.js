@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  buildPlaylistDownloadArgs, buildSingleDownloadArgs, coverExtension, getPlaylistContext,
+  buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, getPlaylistContext,
   isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress,
-  parsePlaylistProgress, safeFilename, safeText
+  parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText
 } from '../server/lib.js';
 
 test('acepta las variantes oficiales de URLs de YouTube', () => {
@@ -86,4 +86,23 @@ test('interpreta el avance de una playlist y descarta totales inválidos', () =>
   assert.deepEqual(parsePlaylistProgress('[download] Downloading item 3 of 12'), { current: 3, total: 12, progress: 24 });
   assert.equal(parsePlaylistProgress('Downloading item 1 of 0'), null);
   assert.equal(parsePlaylistProgress('otro mensaje'), null);
+});
+
+test('limita el encuadre de portada y genera un recorte cuadrado seguro', () => {
+  assert.equal(clampPosition(-20), 0); assert.equal(clampPosition(130), 100);
+  assert.equal(clampPosition('no-numérico'), 50);
+  const filter = buildCoverCropFilter(25, 75);
+  assert.match(filter, /^crop=min\(iw\\,ih\):min\(iw\\,ih\):/);
+  assert.ok(filter.includes('*0.25')); assert.ok(filter.includes('*0.75'));
+  assert.ok(filter.endsWith('scale=1200:1200'));
+});
+
+test('limpia el identificador interno de playlists sin añadir números de pista', () => {
+  assert.deepEqual(planCleanPlaylistNames([
+    'Tema [abcdefghijk].mp3', 'Otro tema [12345678901].mp3', 'Tema [lmnopqrstuv].mp3'
+  ]), [
+    { source: 'Otro tema [12345678901].mp3', name: 'Otro tema.mp3' },
+    { source: 'Tema [abcdefghijk].mp3', name: 'Tema.mp3' },
+    { source: 'Tema [lmnopqrstuv].mp3', name: 'Tema (2).mp3' }
+  ]);
 });

@@ -26,10 +26,13 @@ Pega un enlace de YouTube, revisa la información de la canción y genera un MP3
 - Permite editar título, artista, álbum, artista del álbum, año, género y número de pista.
 - Integra la miniatura de YouTube como carátula.
 - Permite elegir una portada JPG, PNG o WebP desde el dispositivo.
+- Permite arrastrar, centrar o eliminar una portada personalizada antes de incrustarla.
 - Ofrece MP3 VBR de máxima calidad, 320 kbps o 192 kbps.
 - Detecta enlaces con contexto de playlist.
 - Puede descargar hasta 200 canciones de una playlist de forma secuencial.
 - Guarda una playlist completa en una carpeta elegida una sola vez.
+- Ofrece un ZIP como alternativa universal para Brave, Firefox, Safari y otros navegadores.
+- Permite cancelar trabajos en cola o descargas en curso.
 - Muestra el progreso de cada trabajo desde la interfaz.
 - No necesita una cuenta de Google ni una clave de la API de YouTube.
 
@@ -113,7 +116,9 @@ En modo playlist:
 4. Concede al navegador permiso para escribir en esa carpeta.
 5. Inicia la descarga y mantén la pestaña abierta.
 
-Los archivos se guardan numerados según su posición y cada vídeo conserva sus metadatos y portada disponibles.
+Los archivos se guardan con el título limpio y sin prefijos de posición. Si dos canciones tienen exactamente el mismo título, se añade `(2)`, `(3)`, etc. para evitar sobrescrituras.
+
+Si el navegador soporta acceso directo a carpetas, la aplicación permite elegir entre **guardar los MP3 en una carpeta** o **descargar un ZIP**. En navegadores como Brave, donde esa API está desactivada, downMiusik selecciona automáticamente la entrega en ZIP.
 
 > [!IMPORTANT]
 > La selección directa de carpetas utiliza la File System Access API. Usa Chrome o Edge actualizado. El permiso solo se concede a la carpeta que tú selecciones y durante la sesión autorizada.
