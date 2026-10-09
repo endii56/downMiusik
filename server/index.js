@@ -4,15 +4,20 @@ import { spawn } from 'node:child_process';
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { fileURLToPath } from 'node:url';
-import { normalizeYouTubeUrl, safeFilename, safeText, isInside } from './lib.js';
+import { buildPlaylistDownloadArgs, buildSingleDownloadArgs, coverExtension, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, safeFilename, safeText } from './lib.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = path.join(root, 'data');
-const jobsDir = path.join(dataDir, 'jobs');
-const coversDir = path.join(dataDir, 'covers');
+// Nunca procesa medios dentro del repositorio: OneDrive, antivirus e indexadores
+// pueden bloquear el renombrado de los archivos temporales de yt-dlp en Windows.
+const runtimeDir = process.env.DOWNMIUSIK_TEMP_DIR
+  ? path.resolve(process.env.DOWNMIUSIK_TEMP_DIR)
+  : path.join(os.tmpdir(), 'downmiusik-runtime');
+const jobsDir = path.join(runtimeDir, 'jobs');
+const coversDir = path.join(runtimeDir, 'covers');
 const toolsDir = path.join(root, 'tools');
 const ytdlp = path.join(toolsDir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 await Promise.all([mkdir(jobsDir, { recursive: true }), mkdir(coversDir, { recursive: true })]);
@@ -65,22 +70,7 @@ app.post('/api/inspect', async (req, res) => {
     const url = normalizeYouTubeUrl(req.body.url);
     await stat(ytdlp).catch(() => { throw new Error('Falta yt-dlp. Ejecuta npm run setup.'); });
     const { stdout } = await runYtDlp(['--dump-single-json', '--skip-download', '--no-playlist', '--no-warnings', url]);
-    const info = JSON.parse(stdout);
-    const sourceUrl = new URL(url);
-    const playlistId = sourceUrl.searchParams.get('list');
-    res.json({
-      id: info.id,
-      url: info.webpage_url || url,
-      title: info.track || info.title || '',
-      artist: info.artist || info.creator || info.uploader || '',
-      album: info.album || '',
-      year: (info.release_year || info.release_date || info.upload_date || '').toString().slice(0, 4),
-      genre: Array.isArray(info.genres) ? info.genres[0] || '' : info.genre || '',
-      thumbnail: info.thumbnail || '',
-      duration: info.duration || 0,
-      uploader: info.uploader || info.channel || '',
-      playlist: playlistId ? { id: safeText(playlistId, 100), url: `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}` } : null
-    });
+    res.json(mapVideoInfo(JSON.parse(stdout), url));
   } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
 });
 
@@ -88,7 +78,7 @@ app.post('/api/covers', uploadCover.single('cover'), async (req, res) => {
   try {
     if (!req.file) throw new Error('Selecciona una imagen JPG, PNG o WebP de hasta 10 MB.');
     const id = crypto.randomUUID();
-    const extension = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[req.file.mimetype];
+    const extension = coverExtension(req.file.mimetype);
     await writeFile(path.join(coversDir, `${id}${extension}`), req.file.buffer);
     res.status(201).json({ id });
   } catch (error) { res.status(400).json({ error: safeText(error.message, 300) }); }
@@ -97,7 +87,7 @@ app.post('/api/covers', uploadCover.single('cover'), async (req, res) => {
 app.post('/api/playlists/inspect', async (req, res) => {
   try {
     const url = normalizeYouTubeUrl(req.body.url);
-    if (!new URL(url).searchParams.get('list')) throw new Error('El enlace no contiene una playlist.');
+    if (!getPlaylistContext(url)) throw new Error('El enlace no contiene una playlist.');
     const { stdout } = await runYtDlp(['--flat-playlist', '--dump-single-json', '--yes-playlist', '--playlist-end', '200', '--no-warnings', url]);
     const info = JSON.parse(stdout);
     res.json({ title: safeText(info.title || 'Playlist'), count: Math.min(info.playlist_count || info.entries?.length || 0, 200) });
@@ -118,7 +108,7 @@ app.post('/api/jobs', (req, res) => {
         albumArtist: safeText(input.albumArtist), year: safeText(input.year, 4), genre: safeText(input.genre),
         track: safeText(input.track, 8), cover: String(input.cover || ''), coverUploadId: safeText(input.coverUploadId, 80)
       },
-      quality: ['v0', '320', '192'].includes(input.quality) ? input.quality : 'v0'
+      quality: normalizeQuality(input.quality)
     };
     jobs.set(id, job); queue.push(job); processQueue();
     res.status(202).json({ id });
@@ -158,13 +148,8 @@ async function processJob(job) {
   job.status = 'working'; job.phase = 'Descargando el mejor audio'; job.progress = 2;
   const dir = path.join(jobsDir, job.id); await mkdir(dir, { recursive: true });
   const output = path.join(dir, 'source.%(ext)s');
-  await runYtDlp([
-    '-f', 'bestaudio/best', '--no-playlist', '--max-filesize', '750M',
-    '--ffmpeg-location', ffmpegPath,
-    '--sleep-requests', '1', '--sleep-interval', '1', '--max-sleep-interval', '2',
-    '--write-thumbnail', '--convert-thumbnails', 'jpg', '-o', output, job.url
-  ], {
-    onData(text) { const match = text.match(/\[download\]\s+([\d.]+)%/); if (match) job.progress = Math.min(82, 2 + Number(match[1]) * 0.8); }
+  await runYtDlp(buildSingleDownloadArgs({ url: job.url, output, ffmpegPath }), {
+    onData(text) { const progress = parseDownloadProgress(text); if (progress !== null) job.progress = progress; }
   });
   const files = await readdir(dir);
   const audioName = files.find(name => !/\.(jpe?g|png|webp|part|ytdl)$/i.test(name));
@@ -213,16 +198,9 @@ async function processJob(job) {
 async function processPlaylistJob(job) {
   job.status = 'working'; job.phase = 'Preparando la playlist'; job.progress = 1;
   const dir = path.join(jobsDir, job.id); await mkdir(dir, { recursive: true });
-  const audioQuality = job.quality === 'v0' ? '0' : `${job.quality}K`;
-  await runYtDlp([
-    '--yes-playlist', '--playlist-end', '200', '--no-warnings',
-    '--ffmpeg-location', ffmpegPath, '--sleep-requests', '1', '--sleep-interval', '1', '--max-sleep-interval', '2',
-    '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', audioQuality,
-    '--write-thumbnail', '--convert-thumbnails', 'jpg', '--embed-thumbnail', '--embed-metadata',
-    '-o', path.join(dir, '%(playlist_index)03d - %(title).160B.%(ext)s'), job.url
-  ], { onData(text) {
-    const item = text.match(/Downloading item (\d+) of (\d+)/i);
-    if (item) { job.phase = `Procesando canción ${item[1]} de ${item[2]}`; job.progress = Math.max(2, Math.round(Number(item[1]) / Number(item[2]) * 96)); }
+  await runYtDlp(buildPlaylistDownloadArgs({ url: job.url, output: path.join(dir, '%(playlist_index)03d - %(title).160B.%(ext)s'), ffmpegPath, quality: job.quality }), { onData(text) {
+    const item = parsePlaylistProgress(text);
+    if (item) { job.phase = `Procesando canción ${item.current} de ${item.total}`; job.progress = item.progress; }
   }});
   const names = (await readdir(dir)).filter(name => name.toLowerCase().endsWith('.mp3')).sort();
   if (!names.length) throw new Error('No se generó ningún MP3 de la playlist.');

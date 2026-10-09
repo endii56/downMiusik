@@ -24,3 +24,56 @@ export function isInside(parent, child) {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
+
+export function getPlaylistContext(value) {
+  const url = new URL(normalizeYouTubeUrl(value));
+  const id = url.searchParams.get('list');
+  return id ? { id: safeText(id, 100), url: `https://www.youtube.com/playlist?list=${encodeURIComponent(id)}` } : null;
+}
+
+export function normalizeQuality(value) {
+  return ['v0', '320', '192'].includes(value) ? value : 'v0';
+}
+
+export function coverExtension(mime) {
+  return { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[mime] || null;
+}
+
+export function mapVideoInfo(info, fallbackUrl) {
+  return {
+    id: info.id,
+    url: info.webpage_url || fallbackUrl,
+    title: info.track || info.title || '',
+    artist: info.artist || info.creator || info.uploader || '',
+    album: info.album || '',
+    year: String(info.release_year || info.release_date || info.upload_date || '').slice(0, 4),
+    genre: Array.isArray(info.genres) ? info.genres[0] || '' : info.genre || '',
+    thumbnail: info.thumbnail || '', duration: info.duration || 0,
+    uploader: info.uploader || info.channel || '', playlist: getPlaylistContext(fallbackUrl)
+  };
+}
+
+const politeArgs = ['--sleep-requests', '1', '--sleep-interval', '1', '--max-sleep-interval', '2'];
+
+export function buildSingleDownloadArgs({ url, output, ffmpegPath }) {
+  return ['-f', 'bestaudio/best', '--no-playlist', '--windows-filenames', '--max-filesize', '750M', '--ffmpeg-location', ffmpegPath,
+    ...politeArgs, '--write-thumbnail', '--convert-thumbnails', 'jpg', '-o', output, url];
+}
+
+export function buildPlaylistDownloadArgs({ url, output, ffmpegPath, quality }) {
+  const audioQuality = normalizeQuality(quality) === 'v0' ? '0' : `${normalizeQuality(quality)}K`;
+  return ['--yes-playlist', '--playlist-end', '200', '--windows-filenames', '--no-warnings', '--ffmpeg-location', ffmpegPath,
+    ...politeArgs, '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', audioQuality,
+    '--write-thumbnail', '--convert-thumbnails', 'jpg', '--embed-thumbnail', '--embed-metadata', '-o', output, url];
+}
+
+export function parseDownloadProgress(text) {
+  const match = String(text).match(/\[download\]\s+([\d.]+)%/);
+  return match ? Math.min(82, 2 + Number(match[1]) * 0.8) : null;
+}
+
+export function parsePlaylistProgress(text) {
+  const match = String(text).match(/Downloading item (\d+) of (\d+)/i);
+  if (!match || Number(match[2]) <= 0) return null;
+  return { current: Number(match[1]), total: Number(match[2]), progress: Math.max(2, Math.round(Number(match[1]) / Number(match[2]) * 96)) };
+}

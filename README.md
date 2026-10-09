@@ -11,6 +11,8 @@ Una aplicación web local para convertir vídeos públicos de YouTube en MP3, re
 ![Local first](https://img.shields.io/badge/local--first-privado-ff3449?style=for-the-badge)
 ![Sin Google API](https://img.shields.io/badge/Google_API-no_necesaria-111111?style=for-the-badge&logo=youtube&logoColor=red)
 
+[![Tests](https://github.com/endii56/downMiusik/actions/workflows/test.yml/badge.svg)](https://github.com/endii56/downMiusik/actions/workflows/test.yml)
+
 </div>
 
 ---
@@ -166,6 +168,8 @@ Otros comandos disponibles:
 | `npm start` | Sirve la aplicación compilada. |
 | `npm test` | Ejecuta los tests del backend. |
 
+La suite cubre validación de URLs, playlists, rutas seguras, metadatos, calidades, argumentos de `yt-dlp`, interpretación del progreso y una conversión MP3 real con etiquetas ID3. GitHub Actions ejecuta los tests y compila la interfaz automáticamente en cada `push` o pull request hacia `main`.
+
 ## 🧱 Arquitectura
 
 ```text
@@ -174,10 +178,11 @@ downMiusik/
 ├── server/              # API Express, cola y procesamiento
 ├── scripts/             # Instalación local de yt-dlp
 ├── test/                # Tests con Node Test Runner
-├── data/                # Trabajos y portadas temporales (ignorado por Git)
 ├── tools/               # Ejecutable local de yt-dlp (ignorado por Git)
 └── dist/                # Build de producción (ignorado por Git)
 ```
+
+Los trabajos y portadas temporales se guardan en el directorio temporal del sistema, dentro de `downmiusik-runtime/`. Esto evita bloqueos provocados por OneDrive, antivirus o indexadores cuando el repositorio está en una carpeta sincronizada. La ubicación puede cambiarse mediante `DOWNMIUSIK_TEMP_DIR`.
 
 Tecnologías principales:
 
@@ -216,6 +221,10 @@ Asegúrate de haber ejecutado la preparación inicial y reinicia el servidor:
 npm run setup
 npm start
 ```
+
+### `WinError 5: Acceso denegado` al terminar una canción
+
+Este error suele aparecer cuando OneDrive o un antivirus bloquea el renombrado del MP3 temporal. Las versiones actuales procesan los medios fuera del repositorio, en el directorio temporal de Windows. Actualiza el proyecto y reinicia completamente el servidor; no es necesario mover el repositorio fuera de OneDrive.
 
 ### `yt-dlp` no está disponible
 
