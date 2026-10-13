@@ -97,7 +97,7 @@ Para detenerla, vuelve a la terminal y pulsa `Ctrl+C`.
 3. Revisa o modifica los metadatos.
 4. Conserva la miniatura o pulsa **Elegir imagen** para usar tu propia portada.
 5. Selecciona la calidad.
-6. Pulsa **Crear mi MP3** y descarga el resultado.
+6. Pulsa **Descargar MP3**. Cuando termine la conversión, la descarga comienza automáticamente.
 
 Las portadas subidas pueden ser JPG, PNG o WebP y tienen un límite de 10 MB.
 
