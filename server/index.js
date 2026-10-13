@@ -11,7 +11,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { fileURLToPath } from 'node:url';
-import { buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText } from './lib.js';
+import { buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, friendlyError, getPlaylistContext, isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress, parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText } from './lib.js';
 import { buildConfig } from './config.js';
 import { clientKey, sameOriginMutation, sessionMiddleware } from './security.js';
 
@@ -149,7 +149,7 @@ app.post('/api/inspect', inspectLimiter, inspectIpLimiter, async (req, res) => {
     const ownerKey = clientKey(req, config.sessionSecret);
     inspections.set(inspectionKey(ownerKey, mapped.url), { expiresAt: Date.now() + 30 * 60_000, duration: mapped.duration });
     res.json({ ...mapped, playlist: config.playlistsEnabled ? mapped.playlist : null });
-  } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
+  } catch (error) { console.warn('Error inspeccionando vídeo:', error.message); res.status(400).json({ error: safeText(friendlyError(error.message), 400) }); }
 });
 
 app.post('/api/covers', uploadLimiter, uploadIpLimiter, uploadCover.single('cover'), async (req, res) => {
@@ -160,7 +160,7 @@ app.post('/api/covers', uploadLimiter, uploadIpLimiter, uploadCover.single('cove
     await writeFile(path.join(coversDir, `${id}${extension}`), req.file.buffer);
     coverOwners.set(id, { ownerKey: clientKey(req, config.sessionSecret), createdAt: Date.now() });
     res.status(201).json({ id });
-  } catch (error) { res.status(400).json({ error: safeText(error.message, 300) }); }
+  } catch (error) { console.warn('Error subiendo portada:', error.message); res.status(400).json({ error: safeText(friendlyError(error.message), 300) }); }
 });
 
 app.delete('/api/covers/:id', async (req, res) => {
@@ -180,7 +180,7 @@ app.post('/api/playlists/inspect', inspectLimiter, inspectIpLimiter, async (req,
     const { stdout } = await runYtDlp(['--flat-playlist', '--dump-single-json', '--yes-playlist', '--playlist-end', '200', '--no-warnings', url]);
     const info = JSON.parse(stdout);
     res.json({ title: safeText(info.title || 'Playlist'), count: Math.min(info.playlist_count || info.entries?.length || 0, 200) });
-  } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
+  } catch (error) { console.warn('Error inspeccionando playlist:', error.message); res.status(400).json({ error: safeText(friendlyError(error.message), 400) }); }
 });
 
 app.post('/api/jobs', jobLimiter, jobIpLimiter, (req, res) => {
@@ -216,7 +216,7 @@ app.post('/api/jobs', jobLimiter, jobIpLimiter, (req, res) => {
     };
     jobs.set(id, job); queue.push(job); processQueue();
     res.status(202).json({ id });
-  } catch (error) { res.status(400).json({ error: safeText(error.message, 400) }); }
+  } catch (error) { res.status(400).json({ error: safeText(friendlyError(error.message), 400) }); }
 });
 
 app.post('/api/jobs/:id/cancel', statusLimiter, statusIpLimiter, async (req, res) => {
@@ -269,7 +269,7 @@ async function processQueue() {
     if (error.name === 'AbortError' || job.controller.signal.aborted) {
       job.status = 'cancelled'; job.phase = 'Descarga cancelada'; job.error = undefined;
       await rm(path.join(jobsDir, job.id), { recursive: true, force: true }).catch(() => {});
-    } else { registerFailure(); job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(error.message, 500); }
+    } else { registerFailure(); console.warn(`Error en trabajo ${job.id}:`, error.message); job.status = 'error'; job.phase = 'Ha ocurrido un error'; job.error = safeText(friendlyError(error.message), 500); }
   } finally { activeJob = null; working = false; processQueue(); }
 }
 

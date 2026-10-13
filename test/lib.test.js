@@ -2,10 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, getPlaylistContext,
+  buildCoverCropFilter, buildPlaylistDownloadArgs, buildSingleDownloadArgs, clampPosition, coverExtension, friendlyError, getPlaylistContext,
   isInside, mapVideoInfo, normalizeQuality, normalizeYouTubeUrl, parseDownloadProgress,
   parsePlaylistProgress, planCleanPlaylistNames, safeFilename, safeText
 } from '../server/lib.js';
+
+test('convierte errores técnicos de YouTube en feedback útil', () => {
+  assert.match(friendlyError("Sign in to confirm you're not a bot. Use --cookies-from-browser"), /bloqueado temporalmente/);
+  assert.match(friendlyError('This video is unavailable'), /no permite acceder/);
+  assert.match(friendlyError('HTTP Error 429: Too Many Requests'), /bloqueado temporalmente/);
+  assert.match(friendlyError('connection reset by peer'), /conectar con YouTube/);
+  assert.equal(friendlyError('El vídeo supera el límite de 20 minutos.'), 'El vídeo supera el límite de 20 minutos.');
+});
 
 test('acepta las variantes oficiales de URLs de YouTube', () => {
   for (const url of [

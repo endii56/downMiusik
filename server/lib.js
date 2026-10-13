@@ -15,6 +15,19 @@ export function safeText(value, max = 180) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 }
 
+export function friendlyError(value) {
+  const message = String(value || '').trim();
+  const lower = message.toLowerCase();
+  if (/not a bot|captcha|cookies?-from-browser|too many requests|\bhttp error 429\b|\b429\b/.test(lower)) return 'YouTube ha bloqueado temporalmente las peticiones. Inténtalo de nuevo más tarde; estos bloqueos suelen desaparecer con el tiempo.';
+  if (/sign in to confirm|login required|private video|members-only|this video is unavailable|video unavailable|has been removed|does not exist/.test(lower)) return 'YouTube no permite acceder a este vídeo. Puede ser privado, estar eliminado o requerir iniciar sesión.';
+  if (/age-restricted|confirm your age|inappropriate for some users/.test(lower)) return 'Este vídeo tiene una restricción de edad y no se puede procesar desde el servidor.';
+  if (/not available in your country|geo.?restrict|country restriction/.test(lower)) return 'Este vídeo no está disponible en la región del servidor.';
+  if (/timed? ?out|timeout|network is unreachable|connection (?:reset|refused)|temporary failure|name or service not known|fetch failed/.test(lower)) return 'No se ha podido conectar con YouTube. Comprueba la conexión e inténtalo de nuevo más tarde.';
+  if (/ffmpeg.*not found|missing.*ffmpeg|no such file.*ffmpeg/.test(lower)) return 'El servidor no tiene FFmpeg disponible. Revisa la instalación de herramientas del despliegue.';
+  if (/yt.?dlp.*not found|no se encontró el audio|no audio/.test(lower)) return 'No se ha podido obtener un audio compatible de este enlace.';
+  return message || 'No se ha podido completar la operación. Inténtalo de nuevo.';
+}
+
 export function safeFilename(value) {
   const clean = safeText(value).replace(/[<>:"/\\|?*]/g, '').replace(/[. ]+$/g, '').trim();
   return clean || 'downmiusik';
