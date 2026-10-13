@@ -58,16 +58,18 @@ const limiter = (windowMs, limit, ipOnly = false) => rateLimit({
   windowMs, limit, standardHeaders: 'draft-8', legacyHeaders: false, handler: limitHandler,
   keyGenerator: req => clientKey(req, config.sessionSecret, ipOnly)
 });
-const apiLimiter = limiter(15 * 60_000, 600);
-const apiIpLimiter = limiter(15 * 60_000, 1200, true);
-const inspectLimiter = limiter(10 * 60_000, 10);
-const inspectIpLimiter = limiter(10 * 60_000, 30, true);
-const jobLimiter = limiter(60 * 60_000, 3);
-const jobIpLimiter = limiter(60 * 60_000, 10, true);
-const uploadLimiter = limiter(60 * 60_000, 10);
-const uploadIpLimiter = limiter(60 * 60_000, 30, true);
-const statusLimiter = limiter(60_000, 90);
-const statusIpLimiter = limiter(60_000, 300, true);
+// Límites amplios para uso personal y pruebas, conservando un techo por IP
+// para frenar ráfagas automatizadas sin bloquear al usuario normal.
+const apiLimiter = limiter(15 * 60_000, 3_000);
+const apiIpLimiter = limiter(15 * 60_000, 6_000, true);
+const inspectLimiter = limiter(10 * 60_000, 60);
+const inspectIpLimiter = limiter(10 * 60_000, 180, true);
+const jobLimiter = limiter(60 * 60_000, 20);
+const jobIpLimiter = limiter(60 * 60_000, 60, true);
+const uploadLimiter = limiter(60 * 60_000, 50);
+const uploadIpLimiter = limiter(60 * 60_000, 150, true);
+const statusLimiter = limiter(60_000, 300);
+const statusIpLimiter = limiter(60_000, 900, true);
 app.use('/api', apiLimiter, apiIpLimiter);
 const uploadCover = multer({
   storage: multer.memoryStorage(),
