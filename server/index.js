@@ -324,7 +324,7 @@ async function processJob(job) {
     } catch { /* Conserva la miniatura descargada como alternativa segura. */ }
   }
   job.phase = 'Creando MP3 y escribiendo etiquetas'; job.progress = 86;
-  const finalName = `${safeFilename([job.metadata.artist, job.metadata.title].filter(Boolean).join(' - '))}.mp3`;
+  const finalName = `${safeFilename(job.metadata.title)}.mp3`;
   const finalPath = path.join(dir, finalName);
   const args = ['-y', '-i', path.join(dir, audioName)];
   if (coverName) args.push('-i', path.join(dir, coverName), '-map', '0:a:0', '-map', '1:v:0', '-c:v', 'mjpeg', '-disposition:v:0', 'attached_pic');
