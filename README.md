@@ -6,7 +6,7 @@
 
 Una aplicación web local para convertir vídeos públicos de YouTube en MP3, revisar sus metadatos y añadir una portada antes de descargar.
 
-🌐 **Demo en producción:** [downmiusik.up.railway.app](https://downmiusik.up.railway.app/)
+🌐 **Servicio en producción:** [downmiusik.up.railway.app](https://downmiusik.up.railway.app/)
 
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
@@ -299,6 +299,8 @@ Los límites de llamadas y la cola viven en memoria, algo apropiado para una ún
 downMiusik está pensado para contenido propio, contenido con permiso de su titular o material cuyo uso permita la legislación aplicable.
 
 YouTube restringe la descarga de contenido salvo cuando el servicio la autoriza, exista permiso de los titulares o lo permita la legislación aplicable. La responsabilidad de comprobar los derechos y condiciones aplicables corresponde a quien utiliza la herramienta.
+
+No utilices este proyecto para redistribuir música, descargar contenido protegido sin autorización, evadir controles de acceso o saturar YouTube. El servicio público está destinado a uso personal y ocasional; las playlists permanecen desactivadas en producción para reducir el impacto sobre terceros.
 
 Este proyecto no está afiliado, patrocinado ni aprobado por YouTube o Google.
 
